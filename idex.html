@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>OMNI-SAT V8: AREA ANALYZER</title>
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.99/Build/Cesium/Cesium.js"></script>
+    <link href="https://cesium.com/downloads/cesiumjs/releases/1.99/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+    <style>
+        body, html { background: #000; margin: 0; overflow: hidden; height: 100vh; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #00ff41; }
+        #cesiumContainer { position: absolute; inset: 0; z-index: 0; }
+        .cesium-viewer-bottom { display: none !important; }
+
+        /* UI Layer */
+        #ui-layer { position: absolute; z-index: 10; width: 100%; pointer-events: none; display: flex; flex-direction: column; height: 100%; }
+        
+        /* Top Bar */
+        .top-bar { background: rgba(0, 10, 0, 0.9); border-bottom: 2px solid #00ff41; padding: 10px; pointer-events: auto; display: flex; gap: 10px; align-items: center; }
+        input { background: #001a00; border: 1px solid #00ff41; color: #fff; padding: 10px; flex: 1; font-family: monospace; font-size: 16px; outline: none; }
+        button { background: #003300; color: #00ff41; border: 1px solid #00ff41; padding: 10px 20px; font-weight: bold; cursor: pointer; text-transform: uppercase; }
+        button:hover { background: #00ff41; color: #000; box-shadow: 0 0 15px #00ff41; }
+
+        /* Intel Box */
+        .intel-box { background: rgba(0, 15, 0, 0.95); border: 1px solid #00ff41; width: 300px; padding: 15px; margin: 20px; pointer-events: auto; border-radius: 5px; box-shadow: 0 0 20px rgba(0, 255, 65, 0.1); }
+        .intel-header { border-bottom: 1px solid #00ff41; padding-bottom: 5px; margin-bottom: 10px; font-weight: bold; letter-spacing: 1px; }
+        .data-row { font-size: 13px; margin-bottom: 8px; display: flex; justify-content: space-between; border-bottom: 1px dashed rgba(0, 255, 65, 0.3); padding-bottom: 2px; }
+        .label { color: #00aa2c; }
+        .value { color: #fff; font-weight: bold; text-align: left; max-width: 180px; }
+
+        #loading { display: none; color: yellow; font-size: 12px; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+    <div id="cesiumContainer"></div>
+
+    <div id="ui-layer">
+        <div class="top-bar">
+            <div style="font-weight:bold; white-space:nowrap;">[ TARGET_FINDER ]</div>
+            <input type="text" id="target-input" placeholder="הכנס IP (למשל 8.8.8.8) או כתובת מלאה...">
+            <button onclick="locateTarget()">נתח אזור</button>
+        </div>
+        <div id="loading" style="text-align: center;">> מעבד נתונים לווייניים...</div>
+
+        <div class="intel-box" id="intel-panel" style="visibility: hidden;">
+            <div class="intel-header">:: דוח מודיעין אזורי ::</div>
+            
+            <div class="data-row">
+                <span class="label">סוג יעד:</span>
+                <span class="value" id="type-val">--</span>
+            </div>
+            <div class="data-row">
+                <span class="label">מדינה (Country):</span>
+                <span class="value" id="country-val">--</span>
+            </div>
+            <div class="data-row">
+                <span class="label">מחוז/אזור (Region):</span>
+                <span class="value" id="region-val">--</span>
+            </div>
+            <div class="data-row">
+                <span class="label">עיר (City):</span>
+                <span class="value" id="city-val">--</span>
+            </div>
+            <div class="data-row">
+                <span class="label">ספק/רחוב:</span>
+                <span class="value" id="extra-val">--</span>
+            </div>
+            <div class="data-row">
+                <span class="label">קואורדינטות:</span>
+                <span class="value" id="coords-val">--</span>
+            </div>
+            
+            <div style="margin-top: 15px; text-align: center; border: 1px solid #00ff41; padding: 5px;">
+                דיוק משוער: <span id="accuracy-val" style="color: #fff;">--</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        Cesium.Ion.defaultAccessToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiI4YTc4ZjFjZC03NzQ2LTQ3ZDktOGI5Yi01ZjZjZDY4ZTE4ZGMiLCJpZCI6IjE5NTQ0MyIsInNjb3BlcyI6WyJhc3NldHM6cmVhZCJdfQ.Qx9c8z-s7e8j_jVf4q7s7-e4Qx-Rk1H-g7X_V9P-d6E';
+        
+        const viewer = new Cesium.Viewer('cesiumContainer', {
+            terrainProvider: Cesium.createWorldTerrain(),
+            baseLayerPicker: false, geocoder: false, homeButton: false, infoBox: false,
+            sceneModePicker: false, selectionIndicator: false, timeline: false,
+            navigationHelpButton: false, fullscreenButton: false, animation: false
+        });
+
+        viewer.scene.skyAtmosphere.show = false;
+        viewer.scene.backgroundColor = Cesium.Color.BLACK;
+
+        async function locateTarget() {
+            const input = document.getElementById('target-input').value.trim();
+            const loader = document.getElementById('loading');
+            const panel = document.getElementById('intel-panel');
+            
+            if (!input) return;
+
+            loader.style.display = "block";
+            panel.style.visibility = "hidden";
+            viewer.entities.removeAll(); // ניקוי מפה
+
+            const isIP = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(input);
+
+            try {
+                let lat, lon, country, region, city, extra, type, accuracy, color;
+
+                if (isIP) {
+                    // --- מצב IP ---
+                    const response = await fetch(`https://ipapi.co/${input}/json/`);
+                    const data = await response.json();
+                    
+                    if (data.error) throw new Error("IP לא תקין");
+
+                    lat = data.latitude;
+                    lon = data.longitude;
+                    country = data.country_name;
+                    region = data.region;
+                    city = data.city;
+                    extra = data.org; // שם ספק האינטרנט
+                    type = "רשת (DIGITAL)";
+                    accuracy = "אזורי (ISP NODE)"; // דיוק נמוך
+                    color = Cesium.Color.ORANGE.withAlpha(0.3);
+                    
+                    // ציור מעגל רדיוס (כי IP הוא לא מדויק)
+                    viewer.entities.add({
+                        position: Cesium.Cartesian3.fromDegrees(lon, lat),
+                        ellipse: {
+                            semiMinorAxis: 2000.0, // רדיוס 2 ק"מ
+                            semiMajorAxis: 2000.0,
+                            material: color,
+                            outline: true,
+                            outlineColor: Cesium.Color.ORANGE
+                        }
+                    });
+
+                } else {
+                    // --- מצב כתובת פיזית ---
+                    const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&q=${input}&limit=1`);
+                    const data = await response.json();
+
+                    if (data.length === 0) throw new Error("כתובת לא נמצאה");
+
+                    const res = data[0];
+                    lat = parseFloat(res.lat);
+                    lon = parseFloat(res.lon);
+                    
+                    // פירוק הכתובת לחלקים
+                    const addr = res.address;
+                    country = addr.country || "לא ידוע";
+                    region = addr.state || addr.district || "--";
+                    city = addr.city || addr.town || addr.village || "--";
+                    extra = addr.road ? `${addr.road} ${addr.house_number || ''}` : res.display_name.split(',')[0];
+                    
+                    type = "פיזי (PHYSICAL)";
+                    accuracy = "מדויק (PINPOINT)"; // דיוק גבוה
+                    
+                    // ציור נקודה מדויקת
+                    viewer.entities.add({
+                        position: Cesium.Cartesian3.fromDegrees(lon, lat),
+                        point: { pixelSize: 15, color: Cesium.Color.RED, outlineColor: Cesium.Color.WHITE, outlineWidth: 2 }
+                    });
+                }
+
+                // עדכון הלוח
+                document.getElementById('type-val').innerText = type;
+                document.getElementById('country-val').innerText = country;
+                document.getElementById('region-val').innerText = region;
+                document.getElementById('city-val').innerText = city;
+                document.getElementById('extra-val').innerText = extra;
+                document.getElementById('coords-val').innerText = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+                document.getElementById('accuracy-val').innerText = accuracy;
+                
+                // צבע טקסט הדיוק
+                document.getElementById('accuracy-val').style.color = isIP ? "orange" : "#00ff41";
+
+                panel.style.visibility = "visible";
+
+                // טיסה ליעד
+                viewer.camera.flyTo({
+                    destination: Cesium.Cartesian3.fromDegrees(lon, lat, isIP ? 15000 : 2000), // גובה משתנה לפי דיוק
+                    orientation: { heading: 0, pitch: Cesium.Math.toRadians(-90), roll: 0 },
+                    duration: 3
+                });
+
+            } catch (e) {
+                alert("שגיאה באיתור: " + e.message);
+            } finally {
+                loader.style.display = "none";
+            }
+        }
+    </script>
+</body>
+</html>
